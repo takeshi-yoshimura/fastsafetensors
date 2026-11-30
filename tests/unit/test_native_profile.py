@@ -261,7 +261,9 @@ def test_all_files_admitted_before_any_allocation(tmp_path, monkeypatch, paralle
         lambda *a: pytest.fail("allocation before admission"),
     )
     monkeypatch.setattr(
-        TorchSpyreOp, "copy_raw_tensors", lambda *a: pytest.fail("DMA before admission")
+        TorchSpyreOp,
+        "submit_raw_tensors",
+        lambda *a, **kw: pytest.fail("DMA before admission"),
     )
     if parallel:
         with pytest.raises(NativeFormatError, match="TP target"):

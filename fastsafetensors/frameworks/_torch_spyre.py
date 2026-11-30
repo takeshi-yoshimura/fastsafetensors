@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import mmap
 from collections.abc import Mapping
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Callable
 
 from ..native import (
@@ -50,7 +50,9 @@ def backend():
     return _C
 
 
-def layout_to_json(layout) -> dict:
+def layout_to_json(layout) -> dict | None:
+    if layout is None:
+        return None
     return {
         "device_size": list(layout.device_size),
         "stride_map": list(layout.stride_map),
@@ -62,7 +64,9 @@ def layout_to_json(layout) -> dict:
     }
 
 
-def layout_from_json(d: Mapping[str, Any]):
+def layout_from_json(d: Mapping[str, Any] | None):
+    if d is None:
+        return None
     from torch_spyre._C import DataFormats, ElementArrangement, SpyreTensorLayout
 
     return SpyreTensorLayout(
@@ -118,6 +122,8 @@ class _RawTransfer:
 
 
 class TorchSpyreOp:
+    layout_from_json = staticmethod(layout_from_json)
+
     def __init__(self, framework, device: Device) -> None:
         self.framework = framework
         self._device = device
@@ -175,10 +181,6 @@ class TorchSpyreOp:
     ) -> TensorBase:
         return TorchTensor(device, dtype, self.unwrap(tensor))
 
-    def validate_device(self, name, tensor, device) -> None:
-        if self.as_tensor(tensor).device != self.device(device):
-            raise NativeFormatError(f"{name}: destination is on a different device")
-
     def empty_tensor(self, spec: NativeTensorSpec, device) -> TensorBase:
         validate_native_spec(spec)
         import torch
@@ -233,7 +235,8 @@ class TorchSpyreOp:
             raise NativeFormatError(
                 f"{name}: destination does not match the stored tensor"
             )
-        self.validate_device(name, tensor, device)
+        if tensor.device != self.device(device):
+            raise NativeFormatError(f"{name}: destination is on a different device")
 
     def validate_plain_destination(
         self, name, tensor, shape, dtype, device, *, layout=None
@@ -247,25 +250,15 @@ class TorchSpyreOp:
             layout=_UNSPECIFIED if layout is None else layout,
         )
 
-    def layout_from_json(self, layout):
-        if layout is None:
-            return None
-        return layout_from_json(layout)
-
-    def layout_to_json(self, layout):
-        if layout is None:
-            return None
-        return layout_to_json(layout)
-
     def tensor_layout(self, tensor):
         from torch_spyre._C import get_spyre_tensor_layout
 
-        return self.layout_to_json(
+        return layout_to_json(
             get_spyre_tensor_layout(self.unwrap(self.as_tensor(tensor)))
         )
 
-    def allocation_descriptor(self, tensor):
-        """Snapshot geometry and a storage-owning handle, never dst.data_ptr()."""
+    def allocation_handle(self, tensor):
+        """Validate and return a storage-owning handle, never dst.data_ptr()."""
         from torch_spyre._C import get_composite_address
 
         raw = self.unwrap(self.as_tensor(tensor))
@@ -280,15 +273,13 @@ class TorchSpyreOp:
         chunks = owner.chunks()
         if owner.num_chunks != 1 or len(chunks) != 1:
             raise ValueError("raw destination must be a single-chunk allocation")
-        chunk = chunks[0]
-        geometry = (chunk.region_id, chunk.offset, chunk.size, chunk.domain_id)
-        if not 0 < chunk.size <= 4 << 30 or chunk.size != owner.total_size:
+        size = chunks[0].size
+        if not 0 < size <= 4 << 30 or size != owner.total_size:
             raise ValueError("invalid raw destination allocation capacity")
-        return geometry, owner
+        return owner
 
     def tensor_nbytes(self, tensor) -> int:
-        geometry, _owner = self.allocation_descriptor(tensor)
-        return geometry[2]
+        return self.allocation_handle(tensor).total_size
 
     def transfer_alignment(self) -> int:
         return mmap.PAGESIZE
@@ -322,21 +313,16 @@ class TorchSpyreOp:
     def prepare_copy(
         self, device: Device
     ) -> Callable[[list[tuple[TensorBase, TensorBase, int, int]]], HostTransfer | None]:
-        """Capture the caller's stream; enqueue now and return an owning ticket."""
+        """Capture the caller's stream for later submission by the reader."""
         if device.type != DeviceType.SPYRE:
             # Allows CPU emulation without importing/initializing torch-spyre.
-            return self.copy_raw_tensors
+            return self.submit_raw_tensors
         from torch_spyre import current_stream
 
         target = self._torch_device(device)
         stream = current_stream(target)
 
-        def copy(
-            entries: list[tuple[TensorBase, TensorBase, int, int]],
-        ) -> HostTransfer | None:
-            return self.submit_raw_tensors(entries, stream=stream, device=target)
-
-        return copy
+        return partial(self.submit_raw_tensors, stream=stream, device=target)
 
     def host_tensor_from_buffer(self, buffer) -> TensorBase:
         import torch
@@ -392,15 +378,10 @@ class TorchSpyreOp:
             ]
         )
 
-    def copy_raw_tensors(self, entries, *, stream=None, device=None) -> None:
-        """Blocking convenience boundary; the reader uses submit_raw_tensors."""
-        ticket = self.submit_raw_tensors(entries, stream=stream, device=device)
-        if ticket is not None:
-            ticket.wait()
-
     def submit_raw_tensors(
         self, entries, *, stream=None, device=None
     ) -> HostTransfer | None:
+        """Enqueue raw copies; wait on the returned ticket before reusing buffers."""
         import torch
 
         if not entries:
@@ -421,7 +402,7 @@ class TorchSpyreOp:
                 or target.device != device
             ):
                 raise ValueError("raw copy requires CPU uint8 and one Spyre device")
-            _geometry, owner = self.allocation_descriptor(dst)
+            owner = self.allocation_handle(dst)
             work.append((self.host_buffer_view(buffer), owner, offset, size))
         if stream is None:
             from torch_spyre import current_stream

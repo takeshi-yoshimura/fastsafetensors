@@ -49,19 +49,25 @@ def test_partial_dma_and_validate_batch_before_first_launch(ops):
         ops.encode_tensors([(memoryview(data), src, target)])
         encoded.append(data)
     ops.host_buffer_view(host)[:size] = encoded[0]
-    ops.copy_raw_tensors([(host, target, 0, size)])
+    ticket = ops.submit_raw_tensors([(host, target, 0, size)])
+    assert ticket is not None
+    ticket.wait()
     for offset in (0, 128, size - 128):
         ops.host_buffer_view(host)[:size] = encoded[1]
-        ops.copy_raw_tensors([(host, target, offset, 128)])
+        ticket = ops.submit_raw_tensors([(host, target, offset, 128)])
+        assert ticket is not None
+        ticket.wait()
         got = dst.cpu()
         assert (got == 2).sum().item() == 64
         assert (got == 1).sum().item() == 192
         ops.host_buffer_view(host)[:size] = encoded[0]
-        ops.copy_raw_tensors([(host, target, offset, 128)])
+        ticket = ops.submit_raw_tensors([(host, target, offset, 128)])
+        assert ticket is not None
+        ticket.wait()
     ops.host_buffer_view(host)[:size] = encoded[1]
     for offset, length in ((1, 128), (0, 127), (size, 128), (0, 0)):
         with pytest.raises(RuntimeError, match="range"):
-            ops.copy_raw_tensors(
+            ops.submit_raw_tensors(
                 [(host, target, 0, 128), (host, target, offset, length)]
             )
         assert torch.equal(dst.cpu(), torch.ones_like(dst.cpu()))
@@ -84,7 +90,9 @@ def test_mapped_storage_views_keep_owner_and_support_source_offsets(ops):
     encoded = bytearray(size)
     ops.encode_tensors([(memoryview(encoded), src, target)])
     ops.host_buffer_view(view)[:size] = encoded
-    ops.copy_raw_tensors([(view, target, 0, size)])
+    ticket = ops.submit_raw_tensors([(view, target, 0, size)])
+    assert ticket is not None
+    ticket.wait()
     torch.testing.assert_close(dst.cpu(), torch.full((4, 64), 3, dtype=torch.float16))
     del view
     gc.collect()
@@ -104,7 +112,7 @@ def test_pageable_sources_are_rejected_without_staging_fallback(ops):
     ops.encode_tensors([(memoryview(encoded), src, target)])
     ops.host_buffer_view(host)[:size] = encoded
     with pytest.raises(RuntimeError, match="pinned buffer"):
-        ops.copy_raw_tensors([(host, target, 0, size)])
+        ops.submit_raw_tensors([(host, target, 0, size)])
 
 
 def test_convert_then_load_tensor_much_larger_than_two_slots(

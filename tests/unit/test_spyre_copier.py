@@ -435,7 +435,7 @@ def emulated_spyre(monkeypatch, framework):
             [(self.unwrap(a), self.unwrap(b), *rest) for a, b, *rest in entries]
         )
 
-    monkeypatch.setattr(TorchSpyreOp, "copy_raw_tensors", emulate_copy)
+    monkeypatch.setattr(TorchSpyreOp, "submit_raw_tensors", emulate_copy)
 
     real_allocate = TorchSpyreOp.allocate_host_buffer
 
@@ -454,7 +454,9 @@ def emulated_spyre(monkeypatch, framework):
 
     c.copy_tensor = copy_tensor
     monkeypatch.setattr(TorchSpyreOp, "layout_from_json", lambda self, layout: layout)
-    monkeypatch.setattr(TorchSpyreOp, "layout_to_json", lambda self, layout: layout)
+    monkeypatch.setattr(
+        "fastsafetensors.frameworks._torch_spyre.layout_to_json", lambda layout: layout
+    )
     for name, module in {
         "torch_spyre": ModuleType("torch_spyre"),
         "torch_spyre._C": c,

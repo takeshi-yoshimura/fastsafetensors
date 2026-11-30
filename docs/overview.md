@@ -296,7 +296,8 @@ worker drives the request FIFO and both slots; a bounded `preadv` worker pool
 can fill the next slot while DMA runs. The reader enqueues up to two owning
 tickets before waiting; single/tail work progresses without `wait_read()`.
 Slots become reusable only after completion is proved.
-Direct `copy_raw_tensors()` remains blocking. Existing stream-wide synchronization
+Direct callers of `submit_raw_tensors()` wait explicitly on the returned ticket.
+Existing stream-wide synchronization
 may complete later work too; each ticket retains its exports, pinned storage,
 destination handles and stream until its completion is checked. This binding holds
 the GIL, so actual overlap/performance is not qualified.

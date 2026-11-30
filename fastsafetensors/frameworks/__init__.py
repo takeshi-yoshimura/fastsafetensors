@@ -106,9 +106,10 @@ class HostTransfer(Protocol):
 class HostTransferOp(Protocol):
     """Framework boundary for physical-byte-range host-to-device transfers.
 
-    prepare_copy captures the caller's device/stream and returns an owning ticket
-    (None if already complete). Slots are reusable only after wait. Enqueue errors
-    must drain partial submissions or quarantine owners.
+    prepare_copy captures the caller's device/stream and returns a callable.
+    The callable submits a copy and returns an owning ticket (None if already
+    complete). Slots are reusable only after wait. Enqueue errors must drain
+    partial submissions or quarantine owners.
     """
 
     def allocate_host_buffer(self, nbytes: int) -> TensorBase: ...

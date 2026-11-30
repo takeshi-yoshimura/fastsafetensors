@@ -43,7 +43,9 @@ def test_fixed_layout_and_numeric_payload(shape, dtype, record_property):
     ), "conversion must define padding, not leak scratch bytes"
     host = op.allocate_host_buffer(size)
     op.host_buffer_view(host)[:] = payloads[0]
-    op.copy_raw_tensors([(host, destination)])
+    ticket = op.submit_raw_tensors([(host, destination)])
+    assert ticket is not None
+    ticket.wait()
     torch.testing.assert_close(op.unwrap(destination).cpu(), source, rtol=0, atol=0)
     if dtype in (DType.F32, DType.I32):
         unit = "<f" if dtype == DType.F32 else "<i"

@@ -322,10 +322,12 @@ def test_raw_transfer_rejects_unstageable_payload(ops, monkeypatch, size):
         ops.validate_transfer(ops.as_tensor(torch.empty(1)), Device())
 
 
-def test_optional_layout_serialization_needs_no_backend(ops, monkeypatch):
+def test_optional_layout_serialization_needs_no_backend(monkeypatch):
+    from fastsafetensors.frameworks._torch_spyre import layout_from_json, layout_to_json
+
     monkeypatch.setitem(sys.modules, "torch_spyre", None)
-    assert ops.layout_from_json(None) is None
-    assert ops.layout_to_json(None) is None
+    assert layout_from_json(None) is None
+    assert layout_to_json(None) is None
 
 
 def test_native_layout_allocation_uses_fixed_description(ops, monkeypatch):
@@ -475,14 +477,15 @@ def test_raw_copy_keeps_exact_physical_ranges_at_python_boundary(ops, monkeypatc
     capture.capture_flex_stream_v1 = lambda device: pytest.fail("recaptured stream")
     monkeypatch.setitem(sys.modules, "torch_spyre._C", capture)
     owner = object()
-    geometry = (3, 0, 8192, 0)
-    monkeypatch.setattr(ops, "allocation_descriptor", lambda dst: (geometry, owner))
+    monkeypatch.setattr(ops, "allocation_handle", lambda dst: owner)
     stream = SimpleNamespace(synchronize=lambda: None)
-    ops.copy_raw_tensors(
+    ticket = ops.submit_raw_tensors(
         [(src, dst, 4096, 128), (src, dst, 0, 4096)],
         stream=stream,
         device=destination.device,
     )
+    assert ticket is not None
+    ticket.wait()
     assert len(calls) == 1
     assert [(offset, size) for _, _, offset, size in calls[0][0][0]] == [
         (4096, 128),
@@ -517,12 +520,12 @@ def test_async_copy_owns_exports_until_drain_and_quarantines_unknown(
 
     owners, events = [], []
 
-    def descriptor(dst):
+    def allocation_handle(dst):
         owner = Owner()
         owners.append(weakref.ref(owner))
-        return None, owner
+        return owner
 
-    monkeypatch.setattr(ops, "allocation_descriptor", descriptor)
+    monkeypatch.setattr(ops, "allocation_handle", allocation_handle)
 
     def enqueue(work, *, stream):
         events.append("enqueue")
@@ -551,18 +554,26 @@ def test_async_copy_owns_exports_until_drain_and_quarantines_unknown(
     )
     monkeypatch.setattr(_torch_spyre, "backend", lambda: runtime)
     entries = [(source, target, 0, 128)]
-    if failure:
-        error = TransferDrainedError if failure == "enqueue" else RuntimeError
-        with pytest.raises(error, match="partial submission|completion unknown"):
-            ops.copy_raw_tensors(entries, stream=stream, device=torch.device("cpu"))
+    if failure == "enqueue":
+        with pytest.raises(TransferDrainedError, match="partial submission"):
+            ops.submit_raw_tensors(entries, stream=stream, device=torch.device("cpu"))
     else:
-        ops.copy_raw_tensors(entries, stream=stream, device=torch.device("cpu"))
+        ticket = ops.submit_raw_tensors(
+            entries, stream=stream, device=torch.device("cpu")
+        )
+        assert ticket is not None
+        assert events == ["enqueue"]
+        if failure:
+            with pytest.raises(RuntimeError, match="completion unknown"):
+                ticket.wait()
+        else:
+            ticket.wait()
     assert events == (["enqueue"] if failure == "shutdown" else ["enqueue", "sync"])
     gc.collect()
     if failure in {"sync", "shutdown", "after-sync"}:
         assert owners[0]() is not None and _torch_spyre._raw_transfers
         with pytest.raises(RuntimeError, match="restart"):
-            ops.copy_raw_tensors(entries, stream=stream, device=torch.device("cpu"))
+            ops.submit_raw_tensors(entries, stream=stream, device=torch.device("cpu"))
         assert events.count("enqueue") == 1
     else:
         assert not _torch_spyre._raw_transfers
@@ -579,7 +590,7 @@ def test_deferred_tickets_own_each_submission_and_never_retry_unknown_completion
     monkeypatch.setattr(host, "_failed_transfers", [])
     monkeypatch.setattr(host, "_transfer_poisoned", False)
     monkeypatch.setattr(_torch_spyre, "_raw_transfers", [])
-    monkeypatch.setattr(ops, "allocation_descriptor", lambda dst: (None, dst))
+    monkeypatch.setattr(ops, "allocation_handle", lambda dst: dst)
     events = []
 
     def enqueue(work, *, stream):
@@ -662,7 +673,7 @@ def test_dropping_unwaited_ticket_retains_pending_owners(ops, monkeypatch):
     monkeypatch.setattr(host, "_failed_transfers", [])
     monkeypatch.setattr(host, "_transfer_poisoned", False)
     monkeypatch.setattr(_torch_spyre, "_raw_transfers", [])
-    monkeypatch.setattr(ops, "allocation_descriptor", lambda dst: (None, dst))
+    monkeypatch.setattr(ops, "allocation_handle", lambda dst: dst)
     monkeypatch.setattr(
         _torch_spyre,
         "backend",
@@ -711,7 +722,7 @@ def test_reader_enqueues_both_slots_before_wait_and_never_reuses_pending_slot(
         lambda size: ops.as_tensor(torch.empty(size, dtype=torch.uint8)),
     )
     monkeypatch.setattr(ops, "validate_transfer", lambda dst, device: 384)
-    monkeypatch.setattr(ops, "allocation_descriptor", lambda dst: (None, dst))
+    monkeypatch.setattr(ops, "allocation_handle", lambda dst: dst)
     launches = []
 
     def enqueue(work, **kwargs):
@@ -764,11 +775,9 @@ def test_reader_enqueues_both_slots_before_wait_and_never_reuses_pending_slot(
 @pytest.mark.parametrize(
     "fault", [None, "cpu", "view", "offset", "stride", "chunks", "size"]
 )
-def test_allocation_descriptor_uses_chunk_values_and_storage_owner(
-    ops, monkeypatch, fault
-):
+def test_allocation_handle_validates_storage_and_returns_owner(ops, monkeypatch, fault):
     runtime = ModuleType("torch_spyre._C")
-    chunk = SimpleNamespace(region_id=9, offset=128, size=4096, domain_id=2)
+    chunk = SimpleNamespace(size=4096)
     owner = SimpleNamespace(total_size=4096, num_chunks=1, chunks=lambda: [chunk])
     raw = SimpleNamespace(
         device=SimpleNamespace(type="cpu" if fault == "cpu" else "spyre"),
@@ -787,9 +796,10 @@ def test_allocation_descriptor_uses_chunk_values_and_storage_owner(
     monkeypatch.setattr(ops, "unwrap", lambda t: t)
     if fault:
         with pytest.raises(ValueError, match="destination"):
-            ops.allocation_descriptor(raw)
+            ops.allocation_handle(raw)
     else:
-        assert ops.allocation_descriptor(raw) == ((9, 128, 4096, 2), owner)
+        assert ops.allocation_handle(raw) is owner
+        assert ops.tensor_nbytes(raw) == 4096
 
 
 @pytest.mark.parametrize(
@@ -906,11 +916,11 @@ def test_native_calls_unwrap_only_at_framework_boundary(ops, monkeypatch):
     monkeypatch.setattr(ops, "tensor_layout", lambda t: layout)
     monkeypatch.setattr(ops, "tensor_nbytes", lambda t: size)
     owner = object()
-    monkeypatch.setattr(
-        ops, "allocation_descriptor", lambda t: ((1, 0, size, 0), owner)
-    )
+    monkeypatch.setattr(ops, "allocation_handle", lambda t: owner)
     ops.encode_tensors([(view, source, destination)])
-    ops.copy_raw_tensors([(scratch, destination)])
+    ticket = ops.submit_raw_tensors([(scratch, destination)])
+    assert ticket is not None
+    ticket.wait()
     ops.move_tensor(source, torch.device("cpu"), destination=destination)
     assert calls[0][1][0][0] is view
     assert bytes(calls[0][1][0][1]) == src.numpy().tobytes()
