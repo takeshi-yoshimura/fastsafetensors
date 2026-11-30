@@ -94,7 +94,7 @@ def host_ranges(sizes: list[int], slot_bytes: int) -> Iterator[tuple[int, int, i
             yield index, offset, min(slot_bytes, size - offset)
 
 
-class _ReaderState:
+class _HostReadScheduler:
     """The worker owns slot transitions; pread workers only fill their views."""
 
     def __init__(self, ops: HostTransferOp, max_threads: int, max_bytes: int) -> None:
@@ -307,7 +307,7 @@ class HostFileReader:
     ) -> None:
         if max_threads <= 0 or block_size <= 0:
             raise ValueError("read block size and thread count must be positive")
-        self._state = _ReaderState(
+        self._state = _HostReadScheduler(
             ops, max_threads, _HOST_BYTES if max_bytes is None else max_bytes
         )
         self.block_size = min(
