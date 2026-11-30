@@ -73,9 +73,7 @@ def layout_from_json(d: Mapping[str, Any] | None):
         device_size=list(d["device_size"]),
         stride_map=list(d["stride_map"]),
         device_dtype=DataFormats.__members__[d["device_dtype"]],
-        valid_elements={
-            tuple(dims): count for dims, count in d.get("valid_elements", [])
-        },
+        valid_elements={tuple(dims): count for dims, count in d["valid_elements"]},
         element_arrangement=ElementArrangement.__members__[d["element_arrangement"]],
     )
 

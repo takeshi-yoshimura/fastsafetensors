@@ -35,20 +35,6 @@ from fastsafetensors.st_types import Device, DType
 torch = pytest.importorskip("torch")
 
 
-def test_legacy_copier_exports_native_save_helpers():
-    from fastsafetensors import native
-    from fastsafetensors.copier import spyre
-
-    for name in (
-        "NATIVE_FORMAT",
-        "native_entry",
-        "native_fill",
-        "native_shard_metadata",
-        "split_native_entries",
-    ):
-        assert getattr(spyre, name) is getattr(native, name)
-
-
 @pytest.fixture(autouse=True)
 def no_inference_imports(monkeypatch):
     original_import = builtins.__import__

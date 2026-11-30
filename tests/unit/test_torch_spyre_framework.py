@@ -124,11 +124,12 @@ def test_layout_round_trip(layouts, valid_elements):
     assert module.layout_from_json(encoded) == layout
 
 
-def test_legacy_layout_without_valid_elements(layouts):
+def test_layout_without_valid_elements_is_rejected(layouts):
     module, layout = layouts
     encoded = module.layout_to_json(layout)
     del encoded["valid_elements"]
-    assert module.layout_from_json(encoded) == layout
+    with pytest.raises(KeyError, match="valid_elements"):
+        module.layout_from_json(encoded)
 
 
 @pytest.mark.parametrize("field", ["device_dtype", "element_arrangement"])

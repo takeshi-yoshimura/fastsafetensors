@@ -29,18 +29,7 @@ from typing import Any, Mapping
 
 from ..common import SafeTensorsMetadata
 from ..frameworks import TensorBase, get_framework_op
-from ..native import (
-    MAX_TENSOR_BYTES,
-    NATIVE_FORMAT,
-    PROFILE,
-    NativeFormatError,
-    NativeTensorSpec,
-    native_entry,
-    native_fill,
-    native_shard_metadata,
-    native_specs,
-    split_native_entries,
-)
+from ..native import NativeFormatError, NativeTensorSpec, native_specs
 from ..st_types import Device, DeviceType, DType
 from .base import (
     CopierInterface,
@@ -52,19 +41,9 @@ from .host import TRANSFER_LOCK, HostFileReader, HostReadRequest, pread_into
 from .registry import CopierConstructFunc, register_copier_constructor
 
 COPIER_TYPE = "spyre"
-FORMAT = PROFILE
-MAX_TRANSFER_BYTES = MAX_TENSOR_BYTES
 __all__ = [
     "COPIER_TYPE",
-    "FORMAT",
-    "NATIVE_FORMAT",
     "SpyreCopier",
-    "MAX_TRANSFER_BYTES",
-    # Compatibility exports; the save-side implementation lives in native.py.
-    "native_entry",
-    "native_fill",
-    "native_shard_metadata",
-    "split_native_entries",
 ]
 
 # Plain payloads that must be restored to Spyre, with an optional device layout.
